@@ -24,3 +24,4 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.teamwearfreedom.lidarnightvision
         INFOPLIST_KEY_CFBundleDisplayName: LiDAR Night Vision
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
