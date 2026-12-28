@@ -1,0 +1,26 @@
+name: LiDARNightVision
+options:
+  bundleIdPrefix: dev.teamwearfreedom
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+    SWIFT_VERSION: '5.0'
+    TARGETED_DEVICE_FAMILY: '1'
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_NSCameraUsageDescription: 'LiDARの深度データを取得して3D点群を描画します。'
+    INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 'LiDAR点群の写真を保存します。'
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    INFOPLIST_KEY_UIRequiresFullScreen: YES
+    INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+targets:
+  LiDARNightVision:
+    type: application
+    platform: iOS
+    sources:
+      - path: LiDARNightVision
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.teamwearfreedom.lidarnightvision
+        INFOPLIST_KEY_CFBundleDisplayName: LiDAR Night Vision
