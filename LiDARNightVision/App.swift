@@ -13,7 +13,7 @@ struct NightVisionApp: App {
 @MainActor final class ScanState: ObservableObject {
     @Published var info = "LiDAR starting..."
     @Published var count = 0
-    @Published var mode = 0
+    @Published var mode = 0 // 0 wireframe, 1 surface, 2 points
     @Published var stride = 3
     @Published var maxDistance: Float = 5
     @Published var recording = false
@@ -26,7 +26,7 @@ struct ScannerView: View {
     @StateObject private var state = ScanState()
     @State private var showShare = false
     @State private var showSettings = false
-    private let neon = Color(red: 0.25, green: 1.0, blue: 0.47)
+    private let neon = Color(red: 0.16, green: 0.72, blue: 1.0)
 
     var body: some View {
         GeometryReader { screen in
@@ -65,9 +65,9 @@ struct ScannerView: View {
 
                     HStack(spacing: 9) {
                         Circle().fill(state.frozen ? .orange : neon).frame(width: 7, height: 7)
-                        Text(state.frozen ? "FROZEN" : "LIVE DEPTH")
+                        Text(state.frozen ? "FROZEN" : "LIVE MESH")
                         Spacer()
-                        Text("\(state.count.formatted()) POINTS")
+                        Text("\(state.count.formatted()) VERTICES")
                     }
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(neon)
@@ -79,7 +79,7 @@ struct ScannerView: View {
                     Spacer(minLength: 12)
 
                     HStack {
-                        Label("3D DEPTH", systemImage: "cube.transparent")
+                        Label("3D WIREFRAME", systemImage: "cube.transparent")
                         Spacer()
                         Button(state.frozen ? "▶ Resume" : "⏸ Freeze") {
                             state.frozen.toggle()
@@ -92,9 +92,9 @@ struct ScannerView: View {
 
                     VStack(spacing: 13) {
                         Picker("Visual Mode", selection: $state.mode) {
-                            Text("NIGHT").tag(0)
-                            Text("DEPTH").tag(1)
-                            Text("ICE").tag(2)
+                            Text("GRID").tag(0)
+                            Text("SURFACE").tag(1)
+                            Text("POINTS").tag(2)
                         }
                         .pickerStyle(.segmented)
 
@@ -147,9 +147,9 @@ struct ScannerView: View {
                 Form {
                     Section("Display") {
                         Picker("Rendering", selection: $state.mode) {
-                            Text("Night").tag(0)
-                            Text("Depth").tag(1)
-                            Text("Ice").tag(2)
+                            Text("Wireframe").tag(0)
+                            Text("Surface").tag(1)
+                            Text("Points").tag(2)
                         }
                         Picker("Point density", selection: $state.stride) {
                             Text("High").tag(2)
@@ -165,7 +165,7 @@ struct ScannerView: View {
                     }
                     Section("About") {
                         Text("LiDAR Night Vision — experimental build")
-                        Text("Point clouds show distance, not thermal data.")
+                        Text("LiDAR mesh visualizes measured distance, not temperature.")
                     }
                 }
                 .navigationTitle("Scanner Settings")
@@ -274,87 +274,166 @@ final class ScannerController: UIViewController, ARSessionDelegate {
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard let depthData = frame.sceneDepth else { return }
         let now = CACurrentMediaTime()
-        if now - lastFrameDate < 0.10 { return }
+        if now - lastFrameDate < 0.067 { return }
         lastFrameDate = now
         DispatchQueue.main.async { [weak self] in self?.rebuild(frame: frame, depthData: depthData) }
     }
+    // Converts one LiDAR depth frame into a camera-relative 3D mesh.
+    // Valid neighboring samples are connected as a regular quad grid.
+    // Depth discontinuities are NOT connected (object silhouettes remain open).
     private func rebuild(frame: ARFrame, depthData: ARDepthData) {
         guard !state.frozen else { return }
-        let depth = depthData.depthMap
-        CVPixelBufferLockBaseAddress(depth, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
-        guard let ptr = CVPixelBufferGetBaseAddress(depth)?.assumingMemoryBound(to: Float32.self) else { return }
-        let w = CVPixelBufferGetWidth(depth)
-        let h = CVPixelBufferGetHeight(depth)
-        let bytes = CVPixelBufferGetBytesPerRow(depth) / MemoryLayout<Float32>.size
-        // Camera depth pixels are in the sensor's native (usually landscape)
-        // orientation. ARKit's displayTransform maps those pixels to the
-        // device's PORTRAIT viewport, including cropping and rotation.
-        // The previous version skipped this mapping and appeared sideways.
+        let buffer = depthData.depthMap
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let ptr = CVPixelBufferGetBaseAddress(buffer)?
+            .assumingMemoryBound(to: Float32.self) else { return }
+
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let rowStride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float32>.size
         let viewport = CGSize(width: max(view.bounds.width, 1),
                               height: max(view.bounds.height, 1))
-        let imageToView = frame.displayTransform(for: .portrait,
-                                                 viewportSize: viewport)
+        // displayTransform handles the landscape sensor -> portrait display rotation.
+        let transform = frame.displayTransform(for: .portrait, viewportSize: viewport)
         let aspect = Float(viewport.width / viewport.height)
-        let fovFactor = Float(tan(65.0 * .pi / 360.0))
+        let halfFOV = Float(tan(65.0 * .pi / 360.0))
         let step = max(1, state.stride)
+        let columns = (width + step - 1) / step
+        let rows = (height + step - 1) / step
+
+        var vertices = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, -100),
+                                        count: columns * rows)
+        var depths = [Float](repeating: 0, count: columns * rows)
+        var valid = [Bool](repeating: false, count: columns * rows)
         var points = [SIMD3<Float>]()
-        var distances = [Float]()
-        points.reserveCapacity(w * h / (step * step))
-        for y in Swift.stride(from: 0, to: h, by: step) {
-            for x in Swift.stride(from: 0, to: w, by: step) {
-                let z = ptr[y * bytes + x]
-                if !z.isFinite || z < 0.15 || z > state.maxDistance { continue }
-                let uv = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(w),
-                                 y: (CGFloat(y) + 0.5) / CGFloat(h))
-                let screen = uv.applying(imageToView)
-                // Perspective camera: map 0...1 viewport coordinates
-                // to 3-D image-plane rays at their measured depth.
-                let px = Float(screen.x - 0.5) * 2 * z * fovFactor * aspect
-                let py = Float(0.5 - screen.y) * 2 * z * fovFactor
-                points.append(SIMD3(px, py, -z))
-                distances.append(z)
-            }
-        }
-        lastPoints = points
-        lastDepths = distances
-        state.count = points.count
-        state.info = "Depth \(w)x\(h) • \(String(format: "%.1f", state.maxDistance))m"
-        var vertices = [SCNVector3]()
+        var pointDepths = [Float]()
         var colors = [SIMD4<Float>]()
-        vertices.reserveCapacity(points.count)
-        colors.reserveCapacity(points.count)
-        for (i, p) in points.enumerated() {
-            vertices.append(SCNVector3(p.x, p.y, p.z))
-            let d = distances[i] / max(state.maxDistance, 0.01)
-            switch state.mode {
-            case 1: colors.append(SIMD4(1-d, d, 0.2, 1))
-            case 2: colors.append(SIMD4(0.2, 0.5 + 0.5*(1-d), 1, 1))
-            default: colors.append(SIMD4(0.05, 0.5 + 0.5*(1-d), 0.15, 1))
+        var usable = 0
+
+        for row in 0..<rows {
+            let y = row * step
+            for col in 0..<columns {
+                let x = col * step
+                let index = row * columns + col
+                let z = ptr[y * rowStride + x]
+                guard z.isFinite, z >= 0.15, z <= state.maxDistance else { continue }
+                let pixel = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width),
+                                    y: (CGFloat(y) + 0.5) / CGFloat(height))
+                let screen = pixel.applying(transform)
+                let px = Float(screen.x - 0.5) * 2 * z * halfFOV * aspect
+                let py = Float(0.5 - screen.y) * 2 * z * halfFOV
+                let p = SIMD3<Float>(px, py, -z)
+                valid[index] = true
+                vertices[index] = p
+                depths[index] = z
+                points.append(p)
+                pointDepths.append(z)
+                usable += 1
             }
         }
-        guard !vertices.isEmpty else { cloudNode.geometry = nil; return }
+
+        lastPoints = points
+        lastDepths = pointDepths
+        state.count = usable
+        state.info = "Mesh \(width)x\(height) • \(String(format: "%.1f", state.maxDistance))m"
+
+        guard usable > 0 else { cloudNode.geometry = nil; return }
+
+        // Blue/cyan distance gradient. Transparent gaps and object outlines
+        // are preserved instead of filling missing depth with false surfaces.
+        colors.reserveCapacity(vertices.count)
+        for i in vertices.indices {
+            let t = valid[i] ? min(depths[i] / max(state.maxDistance, 0.1), 1) : 1
+            colors.append(SIMD4<Float>(0.06 + 0.10 * (1-t),
+                                       0.55 + 0.32 * (1-t),
+                                       0.92 + 0.08 * (1-t), 1))
+        }
+
+        // Lines: edges of each sampling grid cell, with a discontinuity
+        // gate to avoid drawing long bridges from furniture to distant walls.
+        func connected(_ a: Int, _ b: Int) -> Bool {
+            guard valid[a], valid[b] else { return false }
+            let near = min(depths[a], depths[b])
+            return abs(depths[a] - depths[b]) <= max(0.07, near * 0.10)
+        }
+
+        var lines = [UInt32]()
+        var triangles = [UInt32]()
+        lines.reserveCapacity(usable * 4)
+        triangles.reserveCapacity(usable * 6)
+        for row in 0..<rows {
+            for col in 0..<columns {
+                let a = row * columns + col
+                if col + 1 < columns {
+                    let b = a + 1
+                    if connected(a,b) {
+                        lines.append(UInt32(a)); lines.append(UInt32(b))
+                    }
+                }
+                if row + 1 < rows {
+                    let c = a + columns
+                    if connected(a,c) {
+                        lines.append(UInt32(a)); lines.append(UInt32(c))
+                    }
+                }
+                if row + 1 < rows && col + 1 < columns {
+                    let b = a + 1
+                    let c = a + columns
+                    let d = c + 1
+                    if connected(a,b) && connected(a,c) && connected(b,c) {
+                        triangles.append(contentsOf: [UInt32(a),UInt32(b),UInt32(c)])
+                    }
+                    if connected(b,c) && connected(b,d) && connected(c,d) {
+                        triangles.append(contentsOf: [UInt32(b),UInt32(d),UInt32(c)])
+                    }
+                }
+            }
+        }
+
+        // SceneKit uses the GPU to rasterize line / triangle geometry.
+        // Geometry is rebuilt on the CPU only at the LiDAR frame cadence.
         let vertexData = vertices.withUnsafeBytes { Data($0) }
         let colorData = colors.withUnsafeBytes { Data($0) }
-        let vsource = SCNGeometrySource(data: vertexData, semantic: .vertex,
-                                       vectorCount: vertices.count, usesFloatComponents: true,
-                                       componentsPerVector: 3, bytesPerComponent: 4,
-                                       dataOffset: 0, dataStride: MemoryLayout<SCNVector3>.stride)
-        let csource = SCNGeometrySource(data: colorData, semantic: .color,
-                                       vectorCount: colors.count, usesFloatComponents: true,
-                                       componentsPerVector: 4, bytesPerComponent: 4,
-                                       dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride)
-        let indices = Array(UInt32(0)..<UInt32(vertices.count))
-        let element = SCNGeometryElement(indices: indices, primitiveType: .point)
-        element.pointSize = 5
-        element.minimumPointScreenSpaceRadius = 2
-        element.maximumPointScreenSpaceRadius = 7
-        let geo = SCNGeometry(sources: [vsource, csource], elements: [element])
-        let mat = SCNMaterial()
-        mat.lightingModel = .constant
-        mat.isDoubleSided = true
-        geo.materials = [mat]
-        cloudNode.geometry = geo
+        let vertexSource = SCNGeometrySource(
+            data: vertexData, semantic: .vertex,
+            vectorCount: vertices.count, usesFloatComponents: true,
+            componentsPerVector: 3, bytesPerComponent: 4,
+            dataOffset: 0, dataStride: MemoryLayout<SIMD3<Float>>.stride)
+        let colorSource = SCNGeometrySource(
+            data: colorData, semantic: .color,
+            vectorCount: colors.count, usesFloatComponents: true,
+            componentsPerVector: 4, bytesPerComponent: 4,
+            dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride)
+
+        let element: SCNGeometryElement
+        if state.mode == 1 && !triangles.isEmpty {
+            element = SCNGeometryElement(indices: triangles, primitiveType: .triangles)
+        } else if state.mode == 2 {
+            // POINTS mode uses only valid samples (not dummy vertices).
+            let visibleIndices = valid.enumerated().compactMap {
+                $0.element ? UInt32($0.offset) : nil
+            }
+            element = SCNGeometryElement(indices: visibleIndices, primitiveType: .point)
+            element.pointSize = 3
+            element.minimumPointScreenSpaceRadius = 1
+            element.maximumPointScreenSpaceRadius = 4
+        } else if !lines.isEmpty {
+            element = SCNGeometryElement(indices: lines, primitiveType: .line)
+        } else {
+            cloudNode.geometry = nil
+            return
+        }
+
+        let geometry = SCNGeometry(sources: [vertexSource, colorSource], elements: [element])
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        material.readsFromDepthBuffer = true
+        material.writesToDepthBuffer = true
+        material.transparency = state.mode == 1 ? 0.88 : 1
+        geometry.materials = [material]
+        cloudNode.geometry = geometry
     }
     func photo() {
         let shot = sceneView.snapshot()
