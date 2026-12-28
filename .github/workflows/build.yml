@@ -16,16 +16,20 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project LiDARNightVision.xcodeproj -scheme LiDARNightVision -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/lidar-build" CODE_SIGNING_ALLOWED=NO build | tee build.log
-      - name: Package app
+      - name: Package unsigned IPA
         if: success()
         run: |
-          cd "$RUNNER_TEMP/lidar-build/Build/Products/Release-iphoneos"
-          zip -qr "$GITHUB_WORKSPACE/LiDARNightVision-unsigned.zip" LiDARNightVision.app
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/lidar-build/Build/Products/Release-iphoneos/LiDARNightVision.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qr "$GITHUB_WORKSPACE/LiDARNightVision-unsigned.ipa" Payload
+          unzip -l "$GITHUB_WORKSPACE/LiDARNightVision-unsigned.ipa" | grep 'Payload/LiDARNightVision.app/'
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: LiDARNightVision-unsigned
-          path: LiDARNightVision-unsigned.zip
+          name: LiDARNightVision-unsigned-IPA
+          path: LiDARNightVision-unsigned.ipa
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: failure()
