@@ -1,0 +1,34 @@
+name: iOS Build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned iPhone app
+        run: |
+          set -o pipefail
+          xcodebuild -project LiDARNightVision.xcodeproj -scheme LiDARNightVision -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/lidar-build" CODE_SIGNING_ALLOWED=NO build | tee build.log
+      - name: Package app
+        if: success()
+        run: |
+          cd "$RUNNER_TEMP/lidar-build/Build/Products/Release-iphoneos"
+          zip -qr "$GITHUB_WORKSPACE/LiDARNightVision-unsigned.zip" LiDARNightVision.app
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: LiDARNightVision-unsigned
+          path: LiDARNightVision-unsigned.zip
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
