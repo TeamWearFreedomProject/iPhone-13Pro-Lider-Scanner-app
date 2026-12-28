@@ -23,71 +23,180 @@ struct NightVisionApp: App {
 }
 
 struct ScannerView: View {
-    @StateObject var state = ScanState()
+    @StateObject private var state = ScanState()
     @State private var showShare = false
+    @State private var showSettings = false
+    private let neon = Color(red: 0.25, green: 1.0, blue: 0.47)
+
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            ScannerRepresentable(state: state).ignoresSafeArea()
-            VStack {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("LiDAR // NIGHT VISION").bold().foregroundStyle(.green)
-                        Text(state.info).font(.caption2)
-                    }
-                    Spacer()
-                    Text("\(state.count) PTS").foregroundStyle(.green)
-                }
-                .font(.system(size: 12, design: .monospaced))
-                .padding(16).background(.black.opacity(0.75))
-                Spacer()
-                VStack(spacing: 12) {
-                    HStack {
-                        Button("📷 写真") { state.scanner?.photo() }
-                        Spacer()
-                        Button(state.recording ? "⏹ 停止" : "⏺ 動画") {
-                            if state.recording { state.scanner?.stopVideo() }
-                            else { state.scanner?.startVideo() }
+        GeometryReader { screen in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                ScannerRepresentable(state: state)
+                    .ignoresSafeArea()
+                LinearGradient(colors: [.black.opacity(0.82), .clear, .black.opacity(0.25)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea().allowsHitTesting(false)
+
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(neon)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("LiDAR NIGHT VISION")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .tracking(1)
+                            Text(state.info)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .lineLimit(1)
                         }
+                        Spacer(minLength: 4)
+                        Button { showSettings.toggle() } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 17, weight: .semibold))
+                                .padding(12)
+                                .background(.white.opacity(0.11), in: Circle())
+                        }
+                        .tint(.white)
+                    }
+                    .padding(.horizontal, 18).padding(.top, 12)
+
+                    HStack(spacing: 9) {
+                        Circle().fill(state.frozen ? .orange : neon).frame(width: 7, height: 7)
+                        Text(state.frozen ? "FROZEN" : "LIVE DEPTH")
                         Spacer()
-                        Button("⬡ PLY保存") { state.scanner?.savePLY() }
+                        Text("\(state.count.formatted()) POINTS")
                     }
-                    Picker("表示", selection: $state.mode) {
-                        Text("NIGHT").tag(0)
-                        Text("DEPTH").tag(1)
-                        Text("ICE").tag(2)
-                    }.pickerStyle(.segmented)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(neon)
+                    .padding(.horizontal, 15).padding(.vertical, 10)
+                    .background(.black.opacity(0.7), in: Capsule())
+                    .overlay(Capsule().stroke(neon.opacity(0.35)))
+                    .padding(.horizontal, 18).padding(.top, 12)
+
+                    Spacer(minLength: 12)
+
                     HStack {
-                        Text("点密度")
-                        Picker("点密度", selection: $state.stride) {
-                            Text("高").tag(2)
-                            Text("中").tag(3)
-                            Text("低").tag(5)
-                        }.pickerStyle(.segmented)
-                    }
-                    HStack {
-                        Text("距離")
-                        Slider(value: $state.maxDistance, in: 1.5...8)
-                        Text(String(format: "%.1fm", state.maxDistance))
-                    }
-                    HStack {
-                        Button(state.frozen ? "▶ 再開" : "⏸ 一時停止") { state.frozen.toggle() }
+                        Label("3D DEPTH", systemImage: "cube.transparent")
                         Spacer()
-                        Text("DRAG TO ROTATE")
-                    }.font(.caption2)
+                        Button(state.frozen ? "▶ Resume" : "⏸ Freeze") {
+                            state.frozen.toggle()
+                        }
+                    }
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(neon)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 10)
+
+                    VStack(spacing: 13) {
+                        Picker("Visual Mode", selection: $state.mode) {
+                            Text("NIGHT").tag(0)
+                            Text("DEPTH").tag(1)
+                            Text("ICE").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+
+                        HStack(spacing: 12) {
+                            Image(systemName: "circle.grid.cross")
+                            Text("POINT DENSITY")
+                            Spacer()
+                            Picker("Point Density", selection: $state.stride) {
+                                Text("High").tag(2)
+                                Text("Medium").tag(3)
+                                Text("Low").tag(5)
+                            }
+                            .tint(neon)
+                            .labelsHidden()
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+
+                        HStack {
+                            Image(systemName: "ruler")
+                            Text("MAX DISTANCE")
+                            Spacer()
+                            Text(String(format: "%.1f m", state.maxDistance))
+                                .foregroundStyle(neon)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        Slider(value: $state.maxDistance, in: 1.5...8).tint(neon)
+
+                        HStack(spacing: 10) {
+                            action("PHOTO", "camera.fill") { state.scanner?.photo() }
+                            action(state.recording ? "STOP" : "RECORD",
+                                   state.recording ? "stop.circle.fill" : "record.circle",
+                                   primary: true) {
+                                if state.recording { state.scanner?.stopVideo() }
+                                else { state.scanner?.startVideo() }
+                            }
+                            action("PLY", "cube.transparent.fill") { state.scanner?.savePLY() }
+                        }
+                    }
+                    .padding(16)
+                    .foregroundStyle(.white)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+                    .overlay(RoundedRectangle(cornerRadius: 24).stroke(neon.opacity(0.30)))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                 }
-                .font(.system(size: 13, design: .monospaced))
-                .buttonStyle(.bordered)
-                .tint(.green)
-                .padding(15)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                .padding(10)
             }
+        }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                Form {
+                    Section("Display") {
+                        Picker("Rendering", selection: $state.mode) {
+                            Text("Night").tag(0)
+                            Text("Depth").tag(1)
+                            Text("Ice").tag(2)
+                        }
+                        Picker("Point density", selection: $state.stride) {
+                            Text("High").tag(2)
+                            Text("Medium").tag(3)
+                            Text("Low").tag(5)
+                        }
+                        Slider(value: $state.maxDistance, in: 1.5...8)
+                    }
+                    Section("Capture") {
+                        Text("Photos: Apple Photos")
+                        Text("Video: MP4 shared when recording stops")
+                        Text("Point cloud: one frame as PLY")
+                    }
+                    Section("About") {
+                        Text("LiDAR Night Vision — experimental build")
+                        Text("Point clouds show distance, not thermal data.")
+                    }
+                }
+                .navigationTitle("Scanner Settings")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showSettings = false }
+                    }
+                }
+            }.preferredColorScheme(.dark)
         }
         .onChange(of: state.shareURL) { showShare = $0 != nil }
         .sheet(isPresented: $showShare) {
             if let url = state.shareURL { ShareView(url: url) }
         }
+    }
+
+    private func action(_ title: String, _ symbol: String, primary: Bool = false,
+                        perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            VStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 24))
+                Text(title).font(.system(size: 10, weight: .bold, design: .monospaced))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 65)
+            .background(primary ? neon.opacity(0.23) : Color.black.opacity(0.50),
+                        in: RoundedRectangle(cornerRadius: 15))
+            .overlay(RoundedRectangle(cornerRadius: 15)
+                     .stroke(primary ? neon : neon.opacity(0.30)))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -135,12 +244,14 @@ final class ScannerController: UIViewController, ARSessionDelegate {
         sceneView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         sceneView.backgroundColor = .black
         sceneView.autoenablesDefaultLighting = false
-        sceneView.allowsCameraControl = true
+        sceneView.allowsCameraControl = false
+        sceneView.isPlaying = true
         sceneView.scene = SCNScene()
         sceneView.scene?.rootNode.addChildNode(cloudNode)
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.zNear = 0.01
         cameraNode.camera?.zFar = 20
+        cameraNode.camera?.fieldOfView = 65
         cameraNode.position = SCNVector3(0, 0, 0)
         sceneView.scene?.rootNode.addChildNode(cameraNode)
         sceneView.pointOfView = cameraNode
@@ -176,13 +287,16 @@ final class ScannerController: UIViewController, ARSessionDelegate {
         let w = CVPixelBufferGetWidth(depth)
         let h = CVPixelBufferGetHeight(depth)
         let bytes = CVPixelBufferGetBytesPerRow(depth) / MemoryLayout<Float32>.size
-        let intr = frame.camera.intrinsics
-        let scaleX = Float(w) / Float(CVPixelBufferGetWidth(frame.capturedImage))
-        let scaleY = Float(h) / Float(CVPixelBufferGetHeight(frame.capturedImage))
-        let fx = intr.columns.0.x * scaleX
-        let fy = intr.columns.1.y * scaleY
-        let cx = intr.columns.2.x * scaleX
-        let cy = intr.columns.2.y * scaleY
+        // Camera depth pixels are in the sensor's native (usually landscape)
+        // orientation. ARKit's displayTransform maps those pixels to the
+        // device's PORTRAIT viewport, including cropping and rotation.
+        // The previous version skipped this mapping and appeared sideways.
+        let viewport = CGSize(width: max(view.bounds.width, 1),
+                              height: max(view.bounds.height, 1))
+        let imageToView = frame.displayTransform(for: .portrait,
+                                                 viewportSize: viewport)
+        let aspect = Float(viewport.width / viewport.height)
+        let fovFactor = Float(tan(65.0 * .pi / 360.0))
         let step = max(1, state.stride)
         var points = [SIMD3<Float>]()
         var distances = [Float]()
@@ -191,7 +305,14 @@ final class ScannerController: UIViewController, ARSessionDelegate {
             for x in Swift.stride(from: 0, to: w, by: step) {
                 let z = ptr[y * bytes + x]
                 if !z.isFinite || z < 0.15 || z > state.maxDistance { continue }
-                points.append(SIMD3((Float(x) - cx) * z / fx, -(Float(y) - cy) * z / fy, -z))
+                let uv = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(w),
+                                 y: (CGFloat(y) + 0.5) / CGFloat(h))
+                let screen = uv.applying(imageToView)
+                // Perspective camera: map 0...1 viewport coordinates
+                // to 3-D image-plane rays at their measured depth.
+                let px = Float(screen.x - 0.5) * 2 * z * fovFactor * aspect
+                let py = Float(0.5 - screen.y) * 2 * z * fovFactor
+                points.append(SIMD3(px, py, -z))
                 distances.append(z)
             }
         }
@@ -225,9 +346,9 @@ final class ScannerController: UIViewController, ARSessionDelegate {
                                        dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride)
         let indices = Array(UInt32(0)..<UInt32(vertices.count))
         let element = SCNGeometryElement(indices: indices, primitiveType: .point)
-        element.pointSize = 3
-        element.minimumPointScreenSpaceRadius = 1
-        element.maximumPointScreenSpaceRadius = 5
+        element.pointSize = 5
+        element.minimumPointScreenSpaceRadius = 2
+        element.maximumPointScreenSpaceRadius = 7
         let geo = SCNGeometry(sources: [vsource, csource], elements: [element])
         let mat = SCNMaterial()
         mat.lightingModel = .constant
